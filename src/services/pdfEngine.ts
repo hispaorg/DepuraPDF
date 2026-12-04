@@ -1,0 +1,312 @@
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  CleanedPdfFile,
+  ExtractedTextItem,
+  PageInspectionData,
+  ResolvedRemovalRect,
+} from '../types/pdf';
+import { removeContentStructurallyFromPdf } from './pdfContentRemover';
+
+let workerConfigured = false;
+function ensurePdfWorkerConfigured() {
+  if (workerConfigured) return;
+  workerConfigured = true;
+  if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerPort = new Worker(
+        new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url),
+        { type: 'module' },
+      );
+      return;
+    } catch {
+      // Fallback to URL string
+    }
+  }
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
+}
+
+ensurePdfWorkerConfigured();
+
+export async function inspectPdfBytes(
+  bytes: Uint8Array,
+  onProgress?: (completedPages: number, totalPages: number) => void,
+): Promise<PageInspectionData[]> {
+  ensurePdfWorkerConfigured();
+  const loadingTask = pdfjsLib.getDocument({
+    data: bytes.slice(),
+    verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+  });
+  const pdfDoc = await loadingTask.promise;
+  const pages: PageInspectionData[] = [];
+
+  try {
+    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 1 });
+      const textContent = await page.getTextContent();
+      const textItems: ExtractedTextItem[] = [];
+
+      for (const rawItem of textContent.items) {
+        if (!('str' in rawItem) || !rawItem.str) continue;
+        const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
+        const baselineLen = Math.hypot(tx[0], tx[1]) || 1;
+        const ux = tx[0] / baselineLen;
+        const uy = tx[1] / baselineLen;
+        const angleDeg = Number(((Math.atan2(tx[1], tx[0]) * 180) / Math.PI).toFixed(1));
+        const fontHeight = Math.max(Math.hypot(tx[2], tx[3]), rawItem.height || 8);
+        const w = Math.max(rawItem.width * viewport.scale, 1);
+
+        const cx = tx[4] + ux * (w / 2) + tx[2] * 0.35;
+        const cy = tx[5] + uy * (w / 2) + tx[3] * 0.35;
+
+        const p0x = tx[4];
+        const p0y = tx[5];
+        const p1x = tx[4] + ux * w;
+        const p1y = tx[5] + uy * w;
+        const p2x = p0x + tx[2] * 0.85;
+        const p2y = p0y + tx[3] * 0.85;
+        const p3x = p1x + tx[2] * 0.85;
+        const p3y = p1y + tx[3] * 0.85;
+
+        const minX = Math.min(p0x, p1x, p2x, p3x);
+        const maxX = Math.max(p0x, p1x, p2x, p3x);
+        const minY = Math.min(p0y, p1y, p2y, p3y);
+        const maxY = Math.max(p0y, p1y, p2y, p3y);
+
+        textItems.push({
+          str: rawItem.str,
+          x: Number(minX.toFixed(2)),
+          y: Number(minY.toFixed(2)),
+          width: Number(Math.max(maxX - minX, 2).toFixed(2)),
+          height: Number(Math.max(maxY - minY, fontHeight * 1.1, 6).toFixed(2)),
+          cx: Number(cx.toFixed(2)),
+          cy: Number(cy.toFixed(2)),
+          angleDeg,
+          baselineWidth: Number(w.toFixed(2)),
+        });
+      }
+
+      pages.push({
+        pageNumber: pageNum,
+        widthPt: Number(viewport.width.toFixed(1)),
+        heightPt: Number(viewport.height.toFixed(1)),
+        viewportTransform: viewport.transform as [
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+        ],
+        textItems,
+      });
+
+      onProgress?.(pageNum, pdfDoc.numPages);
+    }
+  } finally {
+    await loadingTask.destroy();
+  }
+
+  return pages;
+}
+
+const LEGAL_FOOTER_REGEX =
+  /personal\s+e\s+intransferible|propiedad\s+intelectual|derechos\s+de\s+propiedad|prohibida\s+su\s+reproducci[oó]n/i;
+
+export function detectWatermarkRemovals(pages: PageInspectionData[]): ResolvedRemovalRect[] {
+  const removals: ResolvedRemovalRect[] = [];
+
+  for (const page of pages) {
+    const w = page.widthPt;
+    const h = page.heightPt;
+
+    // 1. Banda translúcida inferior (borde inferior completo, ~30 pt de alto)
+    removals.push({
+      elementId: 1,
+      elementName: 'Banda inferior translúcida',
+      pageNumber: page.pageNumber,
+      x: 0,
+      y: Math.max(0, h - 30),
+      width: w,
+      height: 31,
+      rotation: 0,
+      matchedText: '(zona gráfica inferior)',
+    });
+
+    // 2. Texto legal inferior (detecta cualquier texto en la banda inferior o aviso legal variable)
+    const legalItems = page.textItems.filter(
+      (it) =>
+        (it.cy >= h - 30 && Math.abs(it.angleDeg) < 15) ||
+        (it.cy >= h - 65 && LEGAL_FOOTER_REGEX.test(it.str)),
+    );
+    if (legalItems.length > 0) {
+      const minX = Math.max(0, Math.min(...legalItems.map((i) => i.x)) - 6);
+      const minY = Math.max(0, Math.min(...legalItems.map((i) => i.y)) - 3);
+      const maxX = Math.min(w, Math.max(...legalItems.map((i) => i.x + i.width)) + 6);
+      const maxY = Math.min(h, Math.max(...legalItems.map((i) => i.y + i.height)) + 3);
+      removals.push({
+        elementId: 2,
+        elementName: 'Texto legal inferior',
+        pageNumber: page.pageNumber,
+        x: Number(minX.toFixed(1)),
+        y: Number(minY.toFixed(1)),
+        width: Number(Math.max(20, maxX - minX).toFixed(1)),
+        height: Number(Math.max(12, maxY - minY).toFixed(1)),
+        rotation: 0,
+        matchedText: '(texto legal inferior)',
+      });
+    } else {
+      removals.push({
+        elementId: 2,
+        elementName: 'Texto legal inferior',
+        pageNumber: page.pageNumber,
+        x: 0,
+        y: Number(Math.max(0, h - 30).toFixed(1)),
+        width: w,
+        height: 30,
+        rotation: 0,
+        matchedText: '(texto legal inferior)',
+      });
+    }
+
+    // 3. Textos diagonales en esquina inferior derecha (detección agnóstica del texto: por ángulo + posición)
+    const rotatedCornerItems = page.textItems
+      .filter(
+        (it) =>
+          Math.abs(it.angleDeg) >= 15 &&
+          it.cx >= w * 0.6 &&
+          it.cy >= h * 0.6 &&
+          it.str.trim().length > 0,
+      )
+      .sort((a, b) => a.cy - b.cy);
+
+    const diagCenterX =
+      rotatedCornerItems.length > 0
+        ? rotatedCornerItems.reduce((acc, it) => acc + it.cx, 0) / rotatedCornerItems.length + 7
+        : w - 43.7;
+    const diagCenterY =
+      rotatedCornerItems.length > 0
+        ? rotatedCornerItems.reduce((acc, it) => acc + it.cy, 0) / rotatedCornerItems.length - 8
+        : h - 61.6;
+    const diagAngle = rotatedCornerItems[0]?.angleDeg ?? -45;
+    const maxDiagTextLen = rotatedCornerItems.reduce(
+      (max, it) => Math.max(max, it.baselineWidth ?? it.width),
+      0,
+    );
+
+    // 3. Rectángulo diagonal negro translúcido
+    const diagW = Math.max(296, maxDiagTextLen + 90);
+    const diagH = 66;
+    removals.push({
+      elementId: 3,
+      elementName: 'Cinta diagonal translúcida',
+      pageNumber: page.pageNumber,
+      x: Number((diagCenterX - diagW / 2).toFixed(1)),
+      y: Number((diagCenterY - diagH / 2).toFixed(1)),
+      width: Number(diagW.toFixed(1)),
+      height: diagH,
+      rotation: diagAngle,
+      matchedText: '(cinta diagonal)',
+    });
+
+    // 4 y 5. Textos diagonales variables
+    if (rotatedCornerItems.length > 0) {
+      rotatedCornerItems.forEach((item, idx) => {
+        const trueLen = item.baselineWidth ?? item.width;
+        const boxW = Math.max(220, trueLen + 48);
+        const boxH = Math.max(28, item.height * 1.45);
+        removals.push({
+          elementId: 4 + idx,
+          elementName: idx === 0 ? 'Texto diagonal superior' : 'Texto diagonal inferior',
+          pageNumber: page.pageNumber,
+          x: Number((item.cx - boxW / 2).toFixed(1)),
+          y: Number((item.cy - boxH / 2).toFixed(1)),
+          width: Number(boxW.toFixed(1)),
+          height: Number(boxH.toFixed(1)),
+          rotation: item.angleDeg,
+          matchedText: item.str.trim(),
+        });
+      });
+    } else {
+      removals.push(
+        {
+          elementId: 4,
+          elementName: 'Texto diagonal superior',
+          pageNumber: page.pageNumber,
+          x: Number((w - 160.2).toFixed(1)),
+          y: Number((h - 77.4).toFixed(1)),
+          width: 220,
+          height: 26,
+          rotation: -45,
+          matchedText: '',
+        },
+        {
+          elementId: 5,
+          elementName: 'Texto diagonal inferior',
+          pageNumber: page.pageNumber,
+          x: Number((w - 135.2).toFixed(1)),
+          y: Number((h - 55.4).toFixed(1)),
+          width: 215,
+          height: 28,
+          rotation: -45,
+          matchedText: '',
+        },
+      );
+    }
+  }
+
+  return removals;
+}
+
+export async function cleanPdfAutomatically(
+  fileName: string,
+  originalBytes: Uint8Array,
+  onProgress?: (info: {
+    phase: 'inspect' | 'clean' | 'save';
+    currentPage: number;
+    totalPages: number;
+    fraction: number;
+  }) => void,
+): Promise<CleanedPdfFile> {
+  const pages = await inspectPdfBytes(originalBytes, (done, total) => {
+    onProgress?.({
+      phase: 'inspect',
+      currentPage: done,
+      totalPages: total,
+      fraction: total > 0 ? (done / total) * 0.4 : 0.2,
+    });
+  });
+
+  const resolvedRemovals = detectWatermarkRemovals(pages);
+
+  const cleanedBytes = await removeContentStructurallyFromPdf(
+    originalBytes,
+    pages,
+    resolvedRemovals,
+    (done, total) => {
+      onProgress?.({
+        phase: done >= total ? 'save' : 'clean',
+        currentPage: done,
+        totalPages: total,
+        fraction: total > 0 ? 0.4 + (done / total) * 0.6 : 0.95,
+      });
+    },
+  );
+
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    fileName,
+    fileSize: originalBytes.byteLength,
+    cleanedSize: cleanedBytes.byteLength,
+    cleanedBytes,
+    pageCount: pages.length,
+    removedCount: resolvedRemovals.length,
+  };
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "DepuraPDF",
+  "description": "Limpia tus documentos PDF automáticamente eliminando bandas translúcidas, avisos legales y marcas de agua directamente de la estructura interna.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
