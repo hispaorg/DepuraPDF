@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   FileText,
   FolderDown,
+  Info,
   Plus,
+  ShieldCheck,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { CyberBrandLogo } from './components/CyberBrandLogo';
+import { BrandLogo } from './components/BrandLogo';
 import { getDailyFolderName, saveCleanedFiles, SaveResult } from './services/fileSaver';
 import { cleanPdfAutomatically, formatFileSize } from './services/pdfEngine';
 import { CleanedPdfFile, ProcessingProgress } from './types/pdf';
@@ -40,6 +44,7 @@ export default function App() {
   const cancelRef = useRef<boolean>(false);
 
   const isProcessing = progress !== null;
+  const isEmpty = !isProcessing && files.length === 0;
 
   const handleCancel = () => {
     cancelRef.current = true;
@@ -211,14 +216,23 @@ export default function App() {
     }
   };
 
-  // Evita que Electron/Chromium navegue al PDF si se suelta fuera de la zona de carga.
+  // Los PDFs solo se aceptan en las zonas de carga. En el resto de la ventana el cursor muestra
+  // «no permitido» y soltar no hace nada (ni abre el PDF ni navega).
   useEffect(() => {
-    const prevent = (e: DragEvent) => e.preventDefault();
-    window.addEventListener('dragover', prevent);
-    window.addEventListener('drop', prevent);
+    const isInDropzone = (e: DragEvent) =>
+      e.target instanceof Element && e.target.closest('[data-dropzone]') !== null;
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      if (!isInDropzone(e) && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    };
+    const onDrop = (e: DragEvent) => e.preventDefault();
+    window.addEventListener('dragenter', onDragOver);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
     return () => {
-      window.removeEventListener('dragover', prevent);
-      window.removeEventListener('drop', prevent);
+      window.removeEventListener('dragenter', onDragOver);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
     };
   }, []);
 
@@ -226,6 +240,7 @@ export default function App() {
 
   // Props compartidas por las dos zonas de carga (principal y secundaria).
   const dropzoneProps = {
+    'data-dropzone': '',
     role: 'button' as const,
     tabIndex: 0,
     onClick: openFilePicker,
@@ -237,6 +252,7 @@ export default function App() {
     },
     onDragOver: (e: ReactDragEvent<HTMLElement>) => {
       e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
       setIsDragging(true);
     },
     onDragLeave: (e: ReactDragEvent<HTMLElement>) => {
@@ -254,10 +270,11 @@ export default function App() {
 
 
   return (
-    <div className="min-h-screen flex flex-col cyber-grid-canvas text-slate-100">
-      {/* Dark Cyber-Retro Top Banner: App Name & Geometric Emblem Only */}
-      <header className="h-16 bg-[#030712]/95 border-b border-cyan-500/25 px-6 flex items-center justify-center shrink-0 backdrop-blur-xs">
-        <CyberBrandLogo />
+    <div className="min-h-screen flex flex-col bg-page text-fg">
+      {/* Barra de título integrada: sirve solo para mover la ventana (no acepta archivos).
+          Los botones de minimizar/maximizar/cerrar los dibuja Windows a la derecha. */}
+      <header className="app-titlebar h-8 shrink-0 bg-subtle border-b border-line pl-3 flex items-center">
+        <BrandLogo />
       </header>
 
       <input
@@ -274,55 +291,65 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Centered Single-Elevation Cyber-Retro Workspace */}
-      <main className="flex-1 flex items-center justify-center px-5 py-10 sm:py-14">
-        <div className="w-full max-w-3xl bg-[#0B132B]/90 border border-cyan-500/25 rounded-xl p-6 sm:p-8 space-y-6 shadow-[0_0_50px_rgba(0,229,255,0.07)]">
-          {errorMessage && (
-            <div role="alert" className="px-4 py-3 rounded-lg bg-red-950/60 border border-red-500/40 text-xs sm:text-sm text-red-200 flex items-center justify-between gap-4">
-              <span>{errorMessage}</span>
-              <button
-                type="button"
-                onClick={() => setErrorMessage(null)}
-                className="text-xs font-medium text-red-100 underline hover:text-white shrink-0"
-              >
-                Cerrar
-              </button>
-            </div>
-          )}
+      <main
+        className={`flex-1 w-full mx-auto px-6 py-6 ${isEmpty ? 'flex flex-col gap-3' : 'max-w-3xl space-y-3'}`}
+      >
+        {errorMessage && (
+          <div
+            role="alert"
+            className="px-3 py-2 rounded-md bg-danger-subtle border border-danger/40 text-xs text-fg flex items-center justify-between gap-4"
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-danger shrink-0" aria-hidden="true" />
+              {errorMessage}
+            </span>
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="btn-icon btn !h-6 !w-6"
+              aria-label="Cerrar aviso"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
-          {saveNotice && (
-            <div role="status" className="px-4 py-3 rounded-lg bg-cyan-950/50 border border-cyan-500/40 text-xs sm:text-sm text-cyan-100 flex items-center justify-between gap-4">
-              <span>{saveNotice}</span>
-              <button
-                type="button"
-                onClick={() => setSaveNotice(null)}
-                className="text-xs font-medium text-cyan-200 underline hover:text-white shrink-0"
-              >
-                Cerrar
-              </button>
-            </div>
-          )}
+        {saveNotice && (
+          <div
+            role="status"
+            className="px-3 py-2 rounded-md bg-accent-subtle border border-accent/40 text-xs text-fg flex items-center justify-between gap-4"
+          >
+            <span className="flex items-center gap-2">
+              <Info className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              {saveNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSaveNotice(null)}
+              className="btn-icon btn !h-6 !w-6"
+              aria-label="Cerrar aviso"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
-          {/* State 1: Active Progress Bar */}
-          {isProcessing && progress && (
-            <section className="py-10 px-4 sm:px-6 space-y-6">
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0 space-y-1">
-                  <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-50 tracking-wide text-balance">
-                    {progress.phaseLabel}
-                  </h1>
-                  <p className="text-xs sm:text-sm text-slate-300 truncate">
-                    {progress.currentFileName}
-                  </p>
-                </div>
-                <span className="font-mono text-2xl sm:text-3xl font-semibold text-cyan-300 tabular-nums shrink-0">
-                  {progress.percent}%
-                </span>
+        {/* Estado 1: progreso */}
+        {isProcessing && progress && (
+          <section className="border border-line rounded-md overflow-hidden">
+            <div className="px-4 py-2.5 bg-subtle border-b border-line flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h1 className="text-sm font-semibold">{progress.phaseLabel}</h1>
+                <p className="text-xs text-fg-muted font-mono truncate">{progress.currentFileName}</p>
               </div>
+              <span className="font-mono text-sm font-semibold tabular-nums shrink-0">
+                {progress.percent}%
+              </span>
+            </div>
 
-              {/* Electric Cyan Progress Track */}
+            <div className="p-4 space-y-3">
               <div
-                className="w-full h-3 bg-[#050A18] border border-cyan-500/35 rounded-sm overflow-hidden"
+                className="w-full h-2 bg-neutral-muted rounded-full overflow-hidden"
                 role="progressbar"
                 aria-valuenow={progress.percent}
                 aria-valuemin={0}
@@ -330,192 +357,165 @@ export default function App() {
                 aria-label="Progreso de la limpieza"
               >
                 <div
-                  className="h-full bg-gradient-to-r from-cyan-500 to-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.65)] transition-all duration-150"
+                  className="h-full bg-accent rounded-full transition-[width] duration-150"
                   style={{ width: `${progress.percent}%` }}
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-400 tabular-nums">
-                <span>
-                  Archivo {progress.currentFileIndex} de {progress.totalFiles}
-                </span>
-                <span>
-                  {progress.totalPages > 0
-                    ? `Página ${progress.currentPage} de ${progress.totalPages}`
-                    : 'Preparando documento...'}
-                </span>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  disabled={cancelRequested}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white bg-transparent border border-slate-700 hover:border-slate-500 disabled:opacity-60 rounded-lg transition-colors"
-                >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-fg-muted tabular-nums">
+                  <span>
+                    Archivo {progress.currentFileIndex}/{progress.totalFiles}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {progress.totalPages > 0
+                      ? `Página ${progress.currentPage}/${progress.totalPages}`
+                      : 'Preparando documento...'}
+                  </span>
+                </div>
+                <button type="button" onClick={handleCancel} disabled={cancelRequested} className="btn text-xs">
                   {cancelRequested ? 'Cancelando al terminar este archivo…' : 'Cancelar'}
                 </button>
               </div>
-            </section>
-          )}
+            </div>
+          </section>
+        )}
 
-          {/* State 2: Processed Files Ready for Download */}
-          {!isProcessing && files.length > 0 && (
-            <section className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-cyan-500/20">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-cyan-300">
-                    <CheckCircle2 className="w-5 h-5 shrink-0" />
-                    <h1 className="font-display text-xl font-semibold text-slate-50 tracking-wide">
-                      Documentos listos para descargar
-                    </h1>
-                  </div>
-                  <p className="text-xs text-slate-400 tabular-nums">
-                    {files.length} {files.length === 1 ? 'archivo limpio' : 'archivos limpios'} · Carpeta {dailyFolderName}
-                  </p>
+        {/* Estado 2: resultados */}
+        {!isProcessing && files.length > 0 && (
+          <section className="border border-line rounded-md overflow-hidden">
+            <div className="px-4 py-2.5 bg-subtle border-b border-line flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+                  <h1 className="text-sm font-semibold">Documentos listos para descargar</h1>
                 </div>
-
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-cyan-200 bg-[#071126] border border-cyan-500/35 hover:border-cyan-400 hover:text-cyan-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Añadir PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearAll}
-                    className="px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white bg-transparent border border-slate-700 hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Vaciar lista
-                  </button>
-                </div>
+                <p className="text-xs text-fg-muted font-mono tabular-nums">
+                  {files.length} {files.length === 1 ? 'archivo limpio' : 'archivos limpios'} · {dailyFolderName}
+                </p>
               </div>
 
-              {/* Clean Hairline-Separated Processed PDF Rows */}
-              <div className="divide-y divide-cyan-500/15">
-                {files.map((item) => (
-                  <div
-                    key={item.id}
-                    className="py-4 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <FileText className="w-5 h-5 text-cyan-400 mt-0.5 shrink-0" />
-                      <div className="min-w-0 space-y-1">
-                        <div
-                          className="text-sm font-medium text-slate-100 truncate"
-                          title={item.fileName}
-                        >
-                          {item.fileName}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
-                          <span>{item.pageCount} pág.</span>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {item.watermarkDetected
-                              ? `${item.modifiedPages} ${item.modifiedPages === 1 ? 'página modificada' : 'páginas modificadas'}`
-                              : 'Sin marca de agua detectada: sin cambios'}
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={openFilePicker} className="btn text-xs">
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Añadir PDF
+                </button>
+                <button type="button" onClick={handleClearAll} className="btn text-xs">
+                  Vaciar lista
+                </button>
+              </div>
+            </div>
+
+            <ul>
+              {files.map((item) => (
+                <li
+                  key={item.id}
+                  className="px-4 py-2.5 border-t border-line-muted first:border-t-0 hover:bg-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-fg-muted mt-0.5 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-sm font-semibold truncate" title={item.fileName}>
+                        {item.fileName}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted font-mono tabular-nums">
+                        {item.watermarkDetected ? (
+                          <span className="inline-flex items-center h-5 px-2 rounded-full border border-success/40 text-success font-sans font-medium">
+                            {item.modifiedPages} {item.modifiedPages === 1 ? 'página modificada' : 'páginas modificadas'}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatFileSize(item.cleanedSize)}</span>
-                        </div>
+                        ) : (
+                          <span className="inline-flex items-center h-5 px-2 rounded-full border border-line font-sans font-medium">
+                            Sin marca de agua: sin cambios
+                          </span>
+                        )}
+                        <span>{item.pageCount} pág.</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatFileSize(item.cleanedSize)}</span>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadFile(item.id)}
-                        disabled={savingFileId === item.id || isBatchExporting}
-                        aria-label={`Descargar ${item.fileName}`}
-                        className="flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(34,211,238,0.28)]"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        {savingFileId === item.id ? 'Guardando...' : 'Descargar PDF'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFile(item.id)}
-                        className="p-2 text-slate-400 hover:text-red-400 rounded-lg transition-colors"
-                        title="Quitar de la lista"
-                        aria-label={`Quitar ${item.fileName} de la lista`}
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </div>
                   </div>
-                ))}
-              </div>
 
-              {/* Batch ZIP Action + Secondary Drop Prompt */}
-              <div className="pt-4 border-t border-cyan-500/20 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-                <div
-                  {...dropzoneProps}
-                  className={`flex-1 px-4 py-2.5 border border-dashed rounded-lg text-xs text-center cursor-pointer transition-colors ${
-                    isDragging
-                      ? 'border-cyan-300 bg-cyan-400/10 text-cyan-100'
-                      : 'border-cyan-500/30 text-slate-400 hover:border-cyan-400/60 hover:text-slate-200'
-                  }`}
-                >
-                  Arrastra más PDFs aquí para procesarlos al instante
-                </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadFile(item.id)}
+                      disabled={savingFileId === item.id || isBatchExporting}
+                      aria-label={`Descargar ${item.fileName}`}
+                      className="btn text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      {savingFileId === item.id ? 'Guardando...' : 'Descargar PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFile(item.id)}
+                      className="btn btn-icon"
+                      title="Quitar de la lista"
+                      aria-label={`Quitar ${item.fileName} de la lista`}
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
 
-                {files.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={handleBatchExport}
-                    disabled={isBatchExporting || savingFileId !== null}
-                    className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-cyan-100 bg-[#071329] border border-cyan-400/50 hover:bg-cyan-400/15 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <FolderDown className="w-4 h-4 text-cyan-400" />
-                    {isBatchExporting
-                      ? `Guardando ${dailyFolderName}...`
-                      : `Guardar todos en ${dailyFolderName} (${files.length})`}
-                  </button>
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* State 3: Wide Initial Dropzone */}
-          {!isProcessing && files.length === 0 && (
-            <section className="space-y-6">
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-50 tracking-wide text-center text-balance">
-                Arrastra tu PDF y descárgalo limpio
-              </h1>
-
+            <div className="px-4 py-2.5 bg-subtle border-t border-line flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
               <div
                 {...dropzoneProps}
-                className={`relative min-h-[260px] flex flex-col items-center justify-center gap-3 p-10 rounded-xl border-2 border-dashed cursor-pointer transition-all duration-200 ${
+                className={`flex-1 h-7 flex items-center justify-center gap-1.5 px-3 border border-dashed rounded-md text-xs cursor-pointer transition-colors ${
                   isDragging
-                    ? 'border-cyan-300 bg-cyan-400/12 shadow-[0_0_32px_rgba(0,229,255,0.22)]'
-                    : 'border-cyan-500/40 bg-[#071126]/80 hover:border-cyan-400 hover:bg-[#091633]'
+                    ? 'border-accent bg-accent-subtle text-accent'
+                    : 'border-line text-fg-muted hover:border-accent hover:text-fg'
                 }`}
               >
-                {/* Angular Cyber-Retro Corner Ticks */}
-                <span className="pointer-events-none absolute top-2.5 left-2.5 w-3.5 h-3.5 border-t-2 border-l-2 border-cyan-400" />
-                <span className="pointer-events-none absolute top-2.5 right-2.5 w-3.5 h-3.5 border-t-2 border-r-2 border-cyan-400" />
-                <span className="pointer-events-none absolute bottom-2.5 left-2.5 w-3.5 h-3.5 border-b-2 border-l-2 border-cyan-400" />
-                <span className="pointer-events-none absolute bottom-2.5 right-2.5 w-3.5 h-3.5 border-b-2 border-r-2 border-cyan-400" />
-
-                <div className="w-12 h-12 rounded-lg bg-cyan-400/10 border border-cyan-400/40 flex items-center justify-center text-cyan-300">
-                  <Upload className="w-6 h-6" />
-                </div>
-
-                <div className="text-center space-y-1.5">
-                  <div className="font-display text-base sm:text-lg font-semibold text-slate-50 tracking-wide">
-                    Suelta tus archivos PDF aquí o haz clic para seleccionarlos
-                  </div>
-                  <div className="text-xs text-slate-400">
-                    Admite uno o varios documentos PDF · Procesamiento 100 % local en tu equipo
-                  </div>
-                </div>
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                Arrastra más PDFs aquí para procesarlos al instante
               </div>
-            </section>
-          )}
-        </div>
+
+              {files.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleBatchExport}
+                  disabled={isBatchExporting || savingFileId !== null}
+                  className="btn btn-primary text-xs"
+                >
+                  <FolderDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isBatchExporting
+                    ? `Guardando ${dailyFolderName}...`
+                    : `Guardar todos en ${dailyFolderName} (${files.length})`}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Estado 3: zona de carga inicial */}
+        {isEmpty && (
+          <section className="flex-1 min-h-0 flex flex-col border border-line rounded-md overflow-hidden">
+            <h1 className="sr-only">Limpiar documentos PDF</h1>
+            <div className="h-10 shrink-0 bg-subtle border-b border-line flex items-center justify-center">
+              <span className="inline-flex items-center gap-1.5 h-5 px-2 rounded-full border border-line text-xs text-fg-muted whitespace-nowrap">
+                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                Solo PDF · local
+              </span>
+            </div>
+
+            <div
+              {...dropzoneProps}
+              className={`flex-1 min-h-[140px] m-3 flex flex-col items-center justify-center gap-2 p-6 rounded-md border border-dashed cursor-pointer transition-colors ${
+                isDragging ? 'border-accent bg-accent-subtle' : 'border-line hover:border-accent hover:bg-subtle'
+              }`}
+            >
+              <Upload className={`w-6 h-6 ${isDragging ? 'text-accent' : 'text-fg-muted'}`} aria-hidden="true" />
+              <div className="text-center space-y-0.5">
+                <div className="text-sm font-semibold">Suelta tus PDF aquí</div>
+                <div className="text-xs text-fg-muted">o haz clic para elegirlos</div>
+              </div>
+            </div>
+          </section>
+        )}
       </main>
     </div>
   );

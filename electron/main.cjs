@@ -1,14 +1,29 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
+// Colores de la interfaz (mismos que src/index.css) según el tema del sistema.
+function themeColors() {
+  return nativeTheme.shouldUseDarkColors
+    ? { page: '#0d1117', bar: '#151b23', symbols: '#f0f6fc' }
+    : { page: '#ffffff', bar: '#f6f8fa', symbols: '#1f2328' };
+}
+
+// La barra de título de Windows se funde con la cabecera de la app: los botones de minimizar,
+// maximizar y cerrar los dibuja el sistema encima (32 px; el último píxel es el borde de la cabecera).
+const TITLE_BAR_HEIGHT = 31;
+
 function createMainWindow() {
+  const colors = themeColors();
   const win = new BrowserWindow({
-    width: 1080,
-    height: 760,
-    minWidth: 720,
-    minHeight: 560,
-    backgroundColor: '#050A18',
+    width: 760,
+    height: 540,
+    minWidth: 560,
+    minHeight: 400,
+    // Mismo fondo que la interfaz para evitar destellos al abrir.
+    backgroundColor: colors.page,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: colors.bar, symbolColor: colors.symbols, height: TITLE_BAR_HEIGHT },
     autoHideMenuBar: true,
     title: 'DepuraPDF',
     webPreferences: {
@@ -25,6 +40,14 @@ function createMainWindow() {
     if (url !== win.webContents.getURL()) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  // Si el usuario cambia entre tema claro y oscuro, los botones de la ventana lo siguen.
+  const onThemeUpdated = () => {
+    const c = themeColors();
+    win.setTitleBarOverlay({ color: c.bar, symbolColor: c.symbols, height: TITLE_BAR_HEIGHT });
+  };
+  nativeTheme.on('updated', onThemeUpdated);
+  win.on('closed', () => nativeTheme.off('updated', onThemeUpdated));
 
   if (process.env.VITE_DEV_SERVER_URL) {
     win.loadURL(process.env.VITE_DEV_SERVER_URL);
