@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -13,6 +14,17 @@ import { getDailyFolderName, saveCleanedFiles, SaveResult } from './services/fil
 import { cleanPdfAutomatically, formatFileSize } from './services/pdfEngine';
 import { CleanedPdfFile, ProcessingProgress } from './types/pdf';
 
+/** Traduce el error de pdf.js / pdf-lib a un motivo legible para el usuario. */
+function describeProcessingError(err: unknown): string {
+  const name = err instanceof Error ? err.name : '';
+  const message = err instanceof Error ? err.message : '';
+  if (name === 'PasswordException' || name === 'EncryptedPDFError' || /password|encrypt/i.test(message)) {
+    return 'protegido con contraseña';
+  }
+  return 'dañado o no válido';
+}
+
+
 export default function App() {
   const [files, setFiles] = useState<CleanedPdfFile[]>([]);
   const [progress, setProgress] = useState<ProcessingProgress | null>(null);
@@ -21,14 +33,23 @@ export default function App() {
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [cancelRequested, setCancelRequested] = useState<boolean>(false);
 
   const dailyFolderName = getDailyFolderName();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelRef = useRef<boolean>(false);
 
   const isProcessing = progress !== null;
 
-  const handleFilesSelected = async (fileList: FileList) => {
-    const pdfCandidates = Array.from(fileList).filter(
+  const handleCancel = () => {
+    cancelRef.current = true;
+    setCancelRequested(true);
+  };
+
+  const handleFilesSelected = async (selected: File[]) => {
+    if (isProcessing) return;
+
+    const pdfCandidates = selected.filter(
       (f) => f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf',
     );
 
@@ -39,11 +60,20 @@ export default function App() {
 
     setErrorMessage(null);
     setSaveNotice(null);
+    cancelRef.current = false;
+    setCancelRequested(false);
     const totalFiles = pdfCandidates.length;
     const processedBatch: CleanedPdfFile[] = [];
+    const failures: string[] = [];
+    let cancelled = false;
 
     try {
       for (let i = 0; i < totalFiles; i++) {
+        if (cancelRef.current) {
+          cancelled = true;
+          break;
+        }
+
         const f = pdfCandidates[i];
         setProgress({
           currentFileIndex: i + 1,
@@ -55,52 +85,75 @@ export default function App() {
           phaseLabel: 'Leyendo archivo...',
         });
 
-        const buffer = await f.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
+        // Un archivo que falla no debe descartar los que ya se procesaron bien.
+        try {
+          const buffer = await f.arrayBuffer();
+          const bytes = new Uint8Array(buffer);
 
-        const cleaned = await cleanPdfAutomatically(f.name, bytes, (info) => {
-          const overallFraction = (i + info.fraction) / totalFiles;
-          const phaseLabel =
-            info.phase === 'inspect'
-              ? 'Analizando estructura del PDF...'
-              : info.phase === 'clean'
-                ? 'Eliminando elementos de las páginas...'
-                : 'Generando PDF limpio...';
+          const cleaned = await cleanPdfAutomatically(f.name, bytes, (info) => {
+            const overallFraction = (i + info.fraction) / totalFiles;
+            const phaseLabel =
+              info.phase === 'inspect'
+                ? 'Analizando estructura del PDF...'
+                : info.phase === 'clean'
+                  ? 'Eliminando elementos de las páginas...'
+                  : 'Generando PDF limpio...';
 
-          setProgress({
-            currentFileIndex: i + 1,
-            totalFiles,
-            currentFileName: f.name,
-            currentPage: info.currentPage,
-            totalPages: info.totalPages,
-            percent: Math.min(99, Math.max(1, Math.round(overallFraction * 100))),
-            phaseLabel,
+            setProgress({
+              currentFileIndex: i + 1,
+              totalFiles,
+              currentFileName: f.name,
+              currentPage: info.currentPage,
+              totalPages: info.totalPages,
+              percent: Math.min(99, Math.max(1, Math.round(overallFraction * 100))),
+              phaseLabel,
+            });
           });
-        });
 
-        processedBatch.push(cleaned);
+          processedBatch.push(cleaned);
+        } catch (err) {
+          console.error(`Error procesando «${f.name}»:`, err);
+          failures.push(`${f.name} (${describeProcessingError(err)})`);
+        }
       }
 
-      setProgress({
-        currentFileIndex: totalFiles,
-        totalFiles,
-        currentFileName: pdfCandidates[totalFiles - 1].name,
-        currentPage: processedBatch[processedBatch.length - 1]?.pageCount ?? 0,
-        totalPages: processedBatch[processedBatch.length - 1]?.pageCount ?? 0,
-        percent: 100,
-        phaseLabel: 'Limpieza completada',
-      });
+      if (processedBatch.length > 0) {
+        const last = processedBatch[processedBatch.length - 1];
+        setProgress({
+          currentFileIndex: totalFiles,
+          totalFiles,
+          currentFileName: last.fileName,
+          currentPage: last.pageCount,
+          totalPages: last.pageCount,
+          percent: 100,
+          phaseLabel: 'Limpieza completada',
+        });
 
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      setFiles((prev) => [...processedBatch, ...prev]);
-    } catch {
-      setErrorMessage(
-        'No se pudo procesar uno de los archivos PDF. Comprueba que no esté dañado o protegido con contraseña.',
-      );
+        await new Promise((resolve) => setTimeout(resolve, 260));
+        setFiles((prev) => [...processedBatch, ...prev]);
+      }
+
+      if (failures.length > 0) {
+        setErrorMessage(
+          failures.length === 1
+            ? `No se pudo procesar el archivo: ${failures[0]}.`
+            : `No se pudieron procesar ${failures.length} archivos: ${failures.join('; ')}.`,
+        );
+      }
+
+      if (cancelled) {
+        setSaveNotice(
+          processedBatch.length > 0
+            ? `Procesamiento cancelado. Se conservaron ${processedBatch.length} ${processedBatch.length === 1 ? 'archivo ya limpio' : 'archivos ya limpios'}.`
+            : 'Procesamiento cancelado.',
+        );
+      }
     } finally {
       setProgress(null);
+      setCancelRequested(false);
     }
   };
+
 
   const formatSaveFeedback = (result: SaveResult): string | null => {
     if (result.method === 'cancelled') return null;
@@ -158,6 +211,48 @@ export default function App() {
     }
   };
 
+  // Evita que Electron/Chromium navegue al PDF si se suelta fuera de la zona de carga.
+  useEffect(() => {
+    const prevent = (e: DragEvent) => e.preventDefault();
+    window.addEventListener('dragover', prevent);
+    window.addEventListener('drop', prevent);
+    return () => {
+      window.removeEventListener('dragover', prevent);
+      window.removeEventListener('drop', prevent);
+    };
+  }, []);
+
+  const openFilePicker = () => fileInputRef.current?.click();
+
+  // Props compartidas por las dos zonas de carga (principal y secundaria).
+  const dropzoneProps = {
+    role: 'button' as const,
+    tabIndex: 0,
+    onClick: openFilePicker,
+    onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openFilePicker();
+      }
+    },
+    onDragOver: (e: ReactDragEvent<HTMLElement>) => {
+      e.preventDefault();
+      setIsDragging(true);
+    },
+    onDragLeave: (e: ReactDragEvent<HTMLElement>) => {
+      // Ignora el "leave" al pasar sobre elementos hijos (evita parpadeo).
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setIsDragging(false);
+    },
+    onDrop: (e: ReactDragEvent<HTMLElement>) => {
+      e.preventDefault();
+      setIsDragging(false);
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleFilesSelected(Array.from(e.dataTransfer.files));
+      }
+    },
+  };
+
+
   return (
     <div className="min-h-screen flex flex-col cyber-grid-canvas text-slate-100">
       {/* Dark Cyber-Retro Top Banner: App Name & Geometric Emblem Only */}
@@ -172,9 +267,9 @@ export default function App() {
         multiple
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0 && !isProcessing) {
-            handleFilesSelected(e.target.files);
-            e.target.value = '';
+            handleFilesSelected(Array.from(e.target.files));
           }
+          e.target.value = '';
         }}
         className="hidden"
       />
@@ -183,7 +278,7 @@ export default function App() {
       <main className="flex-1 flex items-center justify-center px-5 py-10 sm:py-14">
         <div className="w-full max-w-3xl bg-[#0B132B]/90 border border-cyan-500/25 rounded-xl p-6 sm:p-8 space-y-6 shadow-[0_0_50px_rgba(0,229,255,0.07)]">
           {errorMessage && (
-            <div className="px-4 py-3 rounded-lg bg-red-950/60 border border-red-500/40 text-xs sm:text-sm text-red-200 flex items-center justify-between gap-4">
+            <div role="alert" className="px-4 py-3 rounded-lg bg-red-950/60 border border-red-500/40 text-xs sm:text-sm text-red-200 flex items-center justify-between gap-4">
               <span>{errorMessage}</span>
               <button
                 type="button"
@@ -196,7 +291,7 @@ export default function App() {
           )}
 
           {saveNotice && (
-            <div className="px-4 py-3 rounded-lg bg-cyan-950/50 border border-cyan-500/40 text-xs sm:text-sm text-cyan-100 flex items-center justify-between gap-4">
+            <div role="status" className="px-4 py-3 rounded-lg bg-cyan-950/50 border border-cyan-500/40 text-xs sm:text-sm text-cyan-100 flex items-center justify-between gap-4">
               <span>{saveNotice}</span>
               <button
                 type="button"
@@ -232,6 +327,7 @@ export default function App() {
                 aria-valuenow={progress.percent}
                 aria-valuemin={0}
                 aria-valuemax={100}
+                aria-label="Progreso de la limpieza"
               >
                 <div
                   className="h-full bg-gradient-to-r from-cyan-500 to-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.65)] transition-all duration-150"
@@ -248,6 +344,17 @@ export default function App() {
                     ? `Página ${progress.currentPage} de ${progress.totalPages}`
                     : 'Preparando documento...'}
                 </span>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  disabled={cancelRequested}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white bg-transparent border border-slate-700 hover:border-slate-500 disabled:opacity-60 rounded-lg transition-colors"
+                >
+                  {cancelRequested ? 'Cancelando al terminar este archivo…' : 'Cancelar'}
+                </button>
               </div>
             </section>
           )}
@@ -322,9 +429,10 @@ export default function App() {
                         type="button"
                         onClick={() => handleDownloadFile(item.id)}
                         disabled={savingFileId === item.id || isBatchExporting}
+                        aria-label={`Descargar ${item.fileName}`}
                         className="flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow-[0_0_18px_rgba(34,211,238,0.28)]"
                       >
-                        <Download className="w-3.5 h-3.5" />
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         {savingFileId === item.id ? 'Guardando...' : 'Descargar PDF'}
                       </button>
                       <button
@@ -332,8 +440,9 @@ export default function App() {
                         onClick={() => handleRemoveFile(item.id)}
                         className="p-2 text-slate-400 hover:text-red-400 rounded-lg transition-colors"
                         title="Quitar de la lista"
+                        aria-label={`Quitar ${item.fileName} de la lista`}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -343,24 +452,7 @@ export default function App() {
               {/* Batch ZIP Action + Secondary Drop Prompt */}
               <div className="pt-4 border-t border-cyan-500/20 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
                 <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                      handleFilesSelected(e.dataTransfer.files);
-                    }
-                  }}
-                  onClick={() => fileInputRef.current?.click()}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-                  }}
+                  {...dropzoneProps}
                   className={`flex-1 px-4 py-2.5 border border-dashed rounded-lg text-xs text-center cursor-pointer transition-colors ${
                     isDragging
                       ? 'border-cyan-300 bg-cyan-400/10 text-cyan-100'
@@ -395,24 +487,7 @@ export default function App() {
               </h1>
 
               <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                    handleFilesSelected(e.dataTransfer.files);
-                  }
-                }}
-                onClick={() => fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-                }}
+                {...dropzoneProps}
                 className={`relative min-h-[260px] flex flex-col items-center justify-center gap-3 p-10 rounded-xl border-2 border-dashed cursor-pointer transition-all duration-200 ${
                   isDragging
                     ? 'border-cyan-300 bg-cyan-400/12 shadow-[0_0_32px_rgba(0,229,255,0.22)]'

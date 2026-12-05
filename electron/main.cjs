@@ -19,6 +19,13 @@ function createMainWindow() {
     },
   });
 
+  // La ventana nunca debe navegar a otra página (p. ej. al soltar un PDF fuera de la zona de carga)
+  // ni abrir ventanas nuevas: la app es una sola pantalla.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url !== win.webContents.getURL()) event.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
   if (process.env.VITE_DEV_SERVER_URL) {
     win.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
