@@ -40,7 +40,10 @@ export interface CleanedPdfFile {
   cleanedSize: number;
   cleanedBytes: Uint8Array;
   pageCount: number;
-  removedCount: number;
+  /** Páginas en las que realmente se modificó el contenido (0 = sin cambios). */
+  modifiedPages: number;
+  /** false si no se encontró ninguna marca de agua y el PDF se dejó intacto. */
+  watermarkDetected: boolean;
 }
 
 export interface ProcessingProgress {

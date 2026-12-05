@@ -306,7 +306,11 @@ export default function App() {
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
                           <span>{item.pageCount} pág.</span>
                           <span aria-hidden="true">·</span>
-                          <span>{item.removedCount} elementos eliminados</span>
+                          <span>
+                            {item.watermarkDetected
+                              ? `${item.modifiedPages} ${item.modifiedPages === 1 ? 'página modificada' : 'páginas modificadas'}`
+                              : 'Sin marca de agua detectada: sin cambios'}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span>{formatFileSize(item.cleanedSize)}</span>
                         </div>

@@ -111,8 +111,21 @@ export async function inspectPdfBytes(
   return pages;
 }
 
-const LEGAL_FOOTER_REGEX =
-  /personal\s+e\s+intransferible|propiedad\s+intelectual|derechos\s+de\s+propiedad|prohibida\s+su\s+reproducci[oó]n/i;
+/**
+ * Indicios reales de marca de agua: texto girado en la esquina inferior derecha.
+ * Sin ellos no se elimina nada (evita borrar números de página y otros pies en PDFs normales).
+ */
+export function hasWatermarkEvidence(pages: PageInspectionData[]): boolean {
+  return pages.some((page) =>
+    page.textItems.some(
+      (it) =>
+        Math.abs(it.angleDeg) >= 15 &&
+        it.cx >= page.widthPt * 0.6 &&
+        it.cy >= page.heightPt * 0.6 &&
+        it.str.trim().length > 0,
+    ),
+  );
+}
 
 export function detectWatermarkRemovals(pages: PageInspectionData[]): ResolvedRemovalRect[] {
   const removals: ResolvedRemovalRect[] = [];
@@ -134,11 +147,9 @@ export function detectWatermarkRemovals(pages: PageInspectionData[]): ResolvedRe
       matchedText: '(zona gráfica inferior)',
     });
 
-    // 2. Texto legal inferior (detecta cualquier texto en la banda inferior o aviso legal variable)
+    // 2. Texto en la banda inferior
     const legalItems = page.textItems.filter(
-      (it) =>
-        (it.cy >= h - 30 && Math.abs(it.angleDeg) < 15) ||
-        (it.cy >= h - 65 && LEGAL_FOOTER_REGEX.test(it.str)),
+      (it) => it.cy >= h - 30 && Math.abs(it.angleDeg) < 15,
     );
     if (legalItems.length > 0) {
       const minX = Math.max(0, Math.min(...legalItems.map((i) => i.x)) - 6);
@@ -278,9 +289,24 @@ export async function cleanPdfAutomatically(
     });
   });
 
+  const watermarkDetected = hasWatermarkEvidence(pages);
+  if (!watermarkDetected) {
+    // Nada que limpiar: se devuelve el PDF original sin tocar ni reserializar.
+    onProgress?.({ phase: 'save', currentPage: pages.length, totalPages: pages.length, fraction: 1 });
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      fileName,
+      fileSize: originalBytes.byteLength,
+      cleanedSize: originalBytes.byteLength,
+      cleanedBytes: originalBytes,
+      pageCount: pages.length,
+      modifiedPages: 0,
+      watermarkDetected: false,
+    };
+  }
   const resolvedRemovals = detectWatermarkRemovals(pages);
 
-  const cleanedBytes = await removeContentStructurallyFromPdf(
+  const { bytes: cleanedBytes, modifiedPages } = await removeContentStructurallyFromPdf(
     originalBytes,
     pages,
     resolvedRemovals,
@@ -301,7 +327,8 @@ export async function cleanPdfAutomatically(
     cleanedSize: cleanedBytes.byteLength,
     cleanedBytes,
     pageCount: pages.length,
-    removedCount: resolvedRemovals.length,
+    modifiedPages,
+    watermarkDetected: true,
   };
 }
 

@@ -290,11 +290,23 @@ function isDelimiterByte(b: number): boolean {
   );
 }
 
-const latin1Decoder = new TextDecoder('latin1');
-const latin1Encoder = new TextEncoder();
-
+/**
+ * Byte -> carácter 1:1 (0x00-0xFF). No usar TextDecoder('latin1'): según el estándar WHATWG
+ * es windows-1252 y cambia los bytes 0x80-0x9F por otros caracteres Unicode.
+ */
 function bytesToLatin1(bytes: Uint8Array): string {
-  return latin1Decoder.decode(bytes);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return out;
+}
+
+/** Carácter -> byte 1:1. No usar TextEncoder: siempre escribe UTF-8 (á -> C3 A1). */
+function latin1ToBytes(text: string): Uint8Array {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+  return out;
 }
 
 function tokenizeContentStream(data: Uint8Array): ContentToken[] {
@@ -676,7 +688,7 @@ function replaceSubstringInTextOp(
     const replaced =
       decoded.slice(0, idx) + decoded.slice(idx + cleanTarget.length);
     const outStr = `${encodePdfLiteralString(replaced)} ${op.operator}`;
-    return latin1Encoder.encode(outStr);
+    return latin1ToBytes(outStr);
   }
 
   if (operand.type === 'hex') {
@@ -686,7 +698,7 @@ function replaceSubstringInTextOp(
     const replaced =
       decoded.slice(0, idx) + decoded.slice(idx + cleanTarget.length);
     const outStr = `${encodePdfHexString(replaced, isTwoByte)} ${op.operator}`;
-    return latin1Encoder.encode(outStr);
+    return latin1ToBytes(outStr);
   }
 
   if (operand.type === 'array' && op.operator === 'TJ') {
@@ -728,7 +740,7 @@ function replaceSubstringInTextOp(
       }
     }
 
-    return latin1Encoder.encode(`[${rebuiltParts.join(' ')}] TJ`);
+    return latin1ToBytes(`[${rebuiltParts.join(' ')}] TJ`);
   }
 
   return null;
@@ -1001,7 +1013,7 @@ function filterContentStreamBytes(
           if (fullRemoval) {
             if (name === "'" || name === '"') {
               // Preserve line advance while stripping text
-              markRemoved(op.start, op.end, latin1Encoder.encode('T*'));
+              markRemoved(op.start, op.end, latin1ToBytes('T*'));
             } else {
               markRemoved(op.start, op.end);
             }
@@ -1220,7 +1232,7 @@ function filterContentStreamBytes(
                       markRemoved(
                         op.start,
                         op.end,
-                        latin1Encoder.encode(`${newKey.asString()} Do`),
+                        latin1ToBytes(`${newKey.asString()} Do`),
                       );
                     }
                   }
@@ -1296,7 +1308,7 @@ function filterContentStreamBytes(
           markRemoved(
             df.op.start,
             df.op.end,
-            latin1Encoder.encode(`${newKey.asString()} Do`),
+            latin1ToBytes(`${newKey.asString()} Do`),
           );
         }
       }
@@ -1343,8 +1355,9 @@ export async function removeContentStructurallyFromPdf(
   pagesInfo: PageInspectionData[],
   removals: ResolvedRemovalRect[],
   onProgress?: (completedPages: number, totalPages: number) => void,
-): Promise<Uint8Array> {
+): Promise<{ bytes: Uint8Array; modifiedPages: number }> {
   const pdfDoc = await PDFDocument.load(bytes);
+  let modifiedPages = 0;
   const context = pdfDoc.context;
   const pages = pdfDoc.getPages();
 
@@ -1358,6 +1371,7 @@ export async function removeContentStructurallyFromPdf(
 
     const page = pages[i];
     const pageInfo = pagesInfo[i];
+    let pageModified = false;
     const { width, height } = page.getSize();
     const viewportTransform: Matrix6 =
       pageInfo?.viewportTransform ?? [1, 0, 0, -1, 0, height];
@@ -1383,6 +1397,7 @@ export async function removeContentStructurallyFromPdf(
         const newStream = context.flateStream(filtered.bytes);
         const newRef = context.register(newStream);
         page.node.set(PDFName.of('Contents'), newRef);
+        pageModified = true;
       }
     }
 
@@ -1414,12 +1429,15 @@ export async function removeContentStructurallyFromPdf(
       for (const ref of toRemoveRefs) {
         page.node.removeAnnot(ref);
       }
+      if (toRemoveRefs.length > 0) pageModified = true;
     }
+
+    if (pageModified) modifiedPages++;
 
     void width;
     onProgress?.(pageNumber, pages.length);
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  return await pdfDoc.save();
+  return { bytes: await pdfDoc.save(), modifiedPages };
 }
