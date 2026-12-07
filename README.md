@@ -15,7 +15,8 @@ superior). La versión para Windows está en la rama `main`.
 2. **DepuraPDF analiza cada documento.** Busca texto girado en la esquina inferior derecha de las
    páginas, que es la señal de que hay una marca de agua.
    - **Si la encuentra**, borra ese texto diagonal y la banda inferior de la página (los últimos
-     30 puntos, incluido el número de página si lo hay). El resto del contenido no se toca.
+     30 puntos: banda translúcida y textos como avisos legales). **Los números de página se
+     conservan** («3», «- 3 -», «3/10», «Página 3 de 10», «iv»…). El resto del contenido no se toca.
    - **Si no la encuentra**, el PDF se devuelve exactamente igual, byte a byte.
 3. **Revisa el resultado.** Cada archivo indica cuántas páginas se han modificado o si no ha habido
    cambios. Si un PDF está protegido con contraseña o dañado, se avisa de ese archivo y los demás se

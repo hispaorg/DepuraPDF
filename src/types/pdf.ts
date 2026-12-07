@@ -33,6 +33,15 @@ export interface ResolvedRemovalRect {
   matchedText: string;
 }
 
+/** Zona (coordenadas del viewport) cuyo texto horizontal nunca se borra: números de página. */
+export interface PreservedTextBox {
+  pageNumber: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface CleanedPdfFile {
   id: string;
   fileName: string;
