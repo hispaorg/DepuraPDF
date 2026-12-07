@@ -6,6 +6,9 @@
   "author": "Santi",
   "type": "module",
   "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "vite --port=3000 --host=127.0.0.1",
     "build": "vite build",
@@ -60,8 +63,18 @@
     },
     "mac": {
       "target": [
-        { "target": "dmg", "arch": ["arm64"] },
-        { "target": "zip", "arch": ["arm64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
       ],
       "icon": "build/icon-mac.png",
       "category": "public.app-category.productivity",
