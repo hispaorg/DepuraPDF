@@ -114,7 +114,7 @@ export async function inspectPdfBytes(
 
 /**
  * Indicios reales de marca de agua: texto girado en la esquina inferior derecha.
- * Sin ellos no se elimina nada (evita borrar números de página y otros pies en PDFs normales).
+ * En páginas sin XForm de página completa, sin ellos no se elimina nada.
  */
 export function hasWatermarkEvidence(pages: PageInspectionData[]): boolean {
   return pages.some((page) =>
@@ -367,23 +367,11 @@ export async function cleanPdfAutomatically(
     });
   });
 
+  // Las páginas con un XForm de página completa se limpian siempre (se borra todo lo que hay
+  // fuera de él). Las demás, solo si hay texto girado en la esquina inferior derecha.
   const watermarkDetected = hasWatermarkEvidence(pages);
-  if (!watermarkDetected) {
-    // Nada que limpiar: se devuelve el PDF original sin tocar ni reserializar.
-    onProgress?.({ phase: 'save', currentPage: pages.length, totalPages: pages.length, fraction: 1 });
-    return {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      fileName,
-      fileSize: originalBytes.byteLength,
-      cleanedSize: originalBytes.byteLength,
-      cleanedBytes: originalBytes,
-      pageCount: pages.length,
-      modifiedPages: 0,
-      watermarkDetected: false,
-    };
-  }
-  const resolvedRemovals = detectWatermarkRemovals(pages);
-  const preservedBoxes = detectPreservedPageNumbers(pages);
+  const resolvedRemovals = watermarkDetected ? detectWatermarkRemovals(pages) : [];
+  const preservedBoxes = watermarkDetected ? detectPreservedPageNumbers(pages) : [];
 
   const { bytes: cleanedBytes, modifiedPages } = await removeContentStructurallyFromPdf(
     originalBytes,
@@ -399,6 +387,21 @@ export async function cleanPdfAutomatically(
       });
     },
   );
+
+  if (modifiedPages === 0) {
+    // Nada que limpiar: se devuelve el PDF original sin tocar ni reserializar.
+    onProgress?.({ phase: 'save', currentPage: pages.length, totalPages: pages.length, fraction: 1 });
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      fileName,
+      fileSize: originalBytes.byteLength,
+      cleanedSize: originalBytes.byteLength,
+      cleanedBytes: originalBytes,
+      pageCount: pages.length,
+      modifiedPages: 0,
+      watermarkDetected: false,
+    };
+  }
 
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
