@@ -1,8 +1,8 @@
 # DepuraPDF para Windows
 
-Aplicación de escritorio que limpia PDFs en tu propio equipo: elimina las marcas de agua diagonales
-y la banda inferior que las acompaña editando la estructura interna del PDF. Los archivos nunca
-salen del ordenador.
+Aplicación de escritorio que limpia PDFs en tu propio equipo: elimina todo lo que se ha dibujado
+encima de las páginas originales (marcas de agua, bandas, sellos, avisos) editando la estructura
+interna del PDF. Los archivos nunca salen del ordenador.
 
 Esta rama (`main`) es la versión para **Windows** (x64). La versión para macOS con chip Apple está
 en la rama `mac-arm64`.
@@ -10,19 +10,15 @@ en la rama `mac-arm64`.
 ## Cómo funciona
 
 1. **Abre la app y suelta tus PDF** en el recuadro central, o haz clic en él para elegirlos. Puedes
-   añadir varios a la vez. Solo se aceptan en ese recuadro: soltarlos en otra parte de la ventana no
-   hace nada.
-2. **DepuraPDF analiza cada página.**
-   - **Si la página original va dentro de un XForm** (un bloque que la dibuja entera, como hacen
-     muchas herramientas que añaden sellos o marcas encima), se conserva solo ese bloque y se borra
-     todo lo que se dibuja fuera de él: textos, bandas, imágenes y anotaciones como sellos. Se
-     mantienen los enlaces y los campos de formulario. Lo que hay dentro del original, incluidos
-     su pie y su número de página, no se toca.
-   - **Si no hay XForm**, busca texto girado en la esquina inferior derecha, que es la señal de que
-     hay una marca de agua. Si lo encuentra, borra ese texto diagonal y la banda inferior de la
-     página (los últimos 30 puntos: banda translúcida y textos como avisos legales), pero **conserva
-     los números de página** («3», «- 3 -», «3/10», «Página 3 de 10», «iv»…).
-   - **Si no hay nada que quitar**, el PDF se devuelve exactamente igual, byte a byte.
+   añadir varios a la vez. Solo se aceptan en ese recuadro: soltarlos en otra par2. **DepuraPDF revisa cada página.** Muchas herramientas que añaden marcas de agua o sellos meten
+   la página original en un bloque que la dibuja entera (un *XForm*) y pintan lo suyo encima.
+   - **Si la página tiene ese bloque**, se conserva solo él y se borra todo lo que se dibuja fuera:
+     textos, bandas, imágenes y anotaciones como sellos o notas. Se mantienen los enlaces y los
+     campos de formulario. Lo que hay dentro del original, incluidos su pie y su número de página,
+     no se toca.
+   - **Si no lo tiene**, o fuera de él no hay nada, la página se deja como está. Si no cambia
+     ninguna página, el PDF se devuelve exactamente igual, byte a byte.
+e exactamente igual, byte a byte.
 3. **Revisa el resultado.** Cada archivo indica cuántas páginas se han modificado o si no ha habido
    cambios. Si un PDF está protegido con contraseña o dañado, se avisa de ese archivo y los demás se
    procesan igualmente. Un lote largo se puede cancelar.
