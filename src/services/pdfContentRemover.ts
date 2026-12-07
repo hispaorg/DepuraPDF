@@ -10,7 +10,7 @@ import {
   PDFStream,
   decodePDFRawStream,
 } from 'pdf-lib';
-import { PageInspectionData, ResolvedRemovalRect } from '../types/pdf';
+import { PageInspectionData, PreservedTextBox, ResolvedRemovalRect } from '../types/pdf';
 
 type Matrix6 = [number, number, number, number, number, number];
 
@@ -815,6 +815,7 @@ function filterContentStreamBytes(
   resources: PDFDict | undefined,
   context: PDFContext,
   clonedFormCache: Map<PDFRef, PDFRef>,
+  preserved: PreservedTextBox[] = [],
 ): { bytes: Uint8Array; modified: boolean } {
   if (streamBytes.length === 0 || removals.length === 0) {
     return { bytes: streamBytes, modified: false };
@@ -981,6 +982,23 @@ function filterContentStreamBytes(
         // Advance textMatrix roughly along baseline in case another Tj follows
         const advUser = estWidth / (Math.hypot(ctm[0], ctm[1]) * Math.hypot(textMatrix[0], textMatrix[1]) || 1);
         textMatrix = multiplyMatrix(textMatrix, [1, 0, 0, 1, advUser, 0]);
+
+        // Números de página: texto casi horizontal dentro de una zona protegida, nunca se borra.
+        if (preserved.length > 0 && Math.abs(uy) < 0.26 && ux > 0) {
+          const insidePreserved = preserved.some(
+            (box) =>
+              pts.filter(
+                ([px, py]) =>
+                  px >= box.x - 3 &&
+                  px <= box.x + box.width + 3 &&
+                  py >= box.y - 3 &&
+                  py <= box.y + box.height + 3,
+              ).length /
+                pts.length >=
+              0.5,
+          );
+          if (insidePreserved) continue;
+        }
 
         // Check if text operator intersects any removal rect
         const matchingRects = removals.filter((rect) =>
@@ -1204,6 +1222,7 @@ function filterContentStreamBytes(
                       formResources ?? resources,
                       context,
                       clonedFormCache,
+                      preserved,
                     );
 
                     if (filteredForm.modified) {
@@ -1281,6 +1300,7 @@ function filterContentStreamBytes(
           formResources ?? resources,
           context,
           clonedFormCache,
+          preserved,
         );
         if (filteredForm.modified) {
           modified = true;
@@ -1354,6 +1374,7 @@ export async function removeContentStructurallyFromPdf(
   bytes: Uint8Array,
   pagesInfo: PageInspectionData[],
   removals: ResolvedRemovalRect[],
+  preserved: PreservedTextBox[],
   onProgress?: (completedPages: number, totalPages: number) => void,
 ): Promise<{ bytes: Uint8Array; modifiedPages: number }> {
   const pdfDoc = await PDFDocument.load(bytes);
@@ -1391,6 +1412,7 @@ export async function removeContentStructurallyFromPdf(
         resources,
         context,
         clonedFormCache,
+        preserved.filter((b) => b.pageNumber === pageNumber),
       );
 
       if (filtered.modified) {

@@ -4,6 +4,7 @@ import {
   CleanedPdfFile,
   ExtractedTextItem,
   PageInspectionData,
+  PreservedTextBox,
   ResolvedRemovalRect,
 } from '../types/pdf';
 import { removeContentStructurallyFromPdf } from './pdfContentRemover';
@@ -127,6 +128,83 @@ export function hasWatermarkEvidence(pages: PageInspectionData[]): boolean {
   );
 }
 
+// Romanos de i a lxxxix (evita palabras como «civil» o «mil»).
+const ROMAN_PAGE = '(?=[ivxl])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})';
+const PAGE_NUMBER_RE = new RegExp(
+  '^[-–—\\s]*(?:' +
+    // «Página 3», «Pág. 3 de 10», «p. 3», «Page 3 of 10», «Seite 3 von 10»…
+    '(?:p[áa]gina|p[áa]g\\.?|p\\.|page|pag\\.?|seite|pagina)\\s*(?:\\d{1,5}|' + ROMAN_PAGE + ')' +
+    '(?:\\s*(?:de|of|von|di|/)\\s*\\d{1,5})?' +
+    '|' +
+    // «3», «3/10», «3 / 10», «3 de 10», «3 of 10»
+    '\\d{1,5}(?:\\s*(?:/|de|of|von|di)\\s*\\d{1,5})?' +
+    '|' +
+    // «iv», «xii»
+    ROMAN_PAGE +
+    ')[-–—\\s]*$',
+  'i',
+);
+
+/** ¿El texto es un número de página? («3», «- 3 -», «3/10», «Página 3 de 10», «iv»…) */
+export function isPageNumberText(str: string): boolean {
+  const s = str.replace(/\s+/g, ' ').trim();
+  return s.length > 0 && s.length <= 30 && PAGE_NUMBER_RE.test(s);
+}
+
+/**
+ * Localiza los números de página de la parte inferior de cada página para que el borrado
+ * de la banda inferior no los elimine. Agrupa los textos horizontales por línea, porque
+ * «Página 3 de 10» puede llegar troceado en varios elementos.
+ */
+export function detectPreservedPageNumbers(pages: PageInspectionData[]): PreservedTextBox[] {
+  const boxes: PreservedTextBox[] = [];
+
+  for (const page of pages) {
+    const h = page.heightPt;
+    const candidates = page.textItems
+      .filter((it) => it.cy >= h - 45 && Math.abs(it.angleDeg) < 15 && it.str.trim().length > 0)
+      .sort((a, b) => a.cy - b.cy || a.x - b.x);
+
+    // Líneas: elementos con centro vertical parecido.
+    const lines: ExtractedTextItem[][] = [];
+    for (const it of candidates) {
+      const line = lines.find((l) => Math.abs(l[0].cy - it.cy) <= Math.max(2, it.height * 0.4));
+      if (line) line.push(it);
+      else lines.push([it]);
+    }
+
+    const addBox = (items: ExtractedTextItem[]) => {
+      const minX = Math.min(...items.map((i) => i.x)) - 2;
+      const minY = Math.min(...items.map((i) => i.y)) - 2;
+      const maxX = Math.max(...items.map((i) => i.x + i.width)) + 2;
+      const maxY = Math.max(...items.map((i) => i.y + i.height)) + 2;
+      boxes.push({ pageNumber: page.pageNumber, x: minX, y: minY, width: maxX - minX, height: maxY - minY });
+    };
+
+    for (const line of lines) {
+      line.sort((a, b) => a.x - b.x);
+      if (isPageNumberText(line.map((i) => i.str).join(' '))) {
+        addBox(line);
+        continue;
+      }
+      // Línea con más texto (p. ej. aviso legal + número): proteger solo los elementos que lo son,
+      // o un grupo de elementos contiguos que juntos forman «Página 3 de 10».
+      for (let start = 0; start < line.length; start++) {
+        for (let end = Math.min(line.length, start + 6); end > start; end--) {
+          const group = line.slice(start, end);
+          if (isPageNumberText(group.map((i) => i.str).join(' '))) {
+            addBox(group);
+            start = end - 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return boxes;
+}
+
 export function detectWatermarkRemovals(pages: PageInspectionData[]): ResolvedRemovalRect[] {
   const removals: ResolvedRemovalRect[] = [];
 
@@ -149,7 +227,7 @@ export function detectWatermarkRemovals(pages: PageInspectionData[]): ResolvedRe
 
     // 2. Texto en la banda inferior
     const legalItems = page.textItems.filter(
-      (it) => it.cy >= h - 30 && Math.abs(it.angleDeg) < 15,
+      (it) => it.cy >= h - 30 && Math.abs(it.angleDeg) < 15 && !isPageNumberText(it.str),
     );
     if (legalItems.length > 0) {
       const minX = Math.max(0, Math.min(...legalItems.map((i) => i.x)) - 6);
@@ -305,11 +383,13 @@ export async function cleanPdfAutomatically(
     };
   }
   const resolvedRemovals = detectWatermarkRemovals(pages);
+  const preservedBoxes = detectPreservedPageNumbers(pages);
 
   const { bytes: cleanedBytes, modifiedPages } = await removeContentStructurallyFromPdf(
     originalBytes,
     pages,
     resolvedRemovals,
+    preservedBoxes,
     (done, total) => {
       onProgress?.({
         phase: done >= total ? 'save' : 'clean',
