@@ -162,3 +162,8 @@
   user-select: none;
   padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
 }
+
+/* macOS: los semáforos (cerrar/minimizar/maximizar) van a la izquierda de la cabecera. */
+html[data-platform='darwin'] .app-titlebar {
+  padding-left: 80px;
+}

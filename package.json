@@ -13,7 +13,8 @@
     "clean": "node -e \"for (const d of ['dist','release']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
     "electron:dev": "node electron/dev.cjs",
-    "build:win": "vite build && electron-builder --win"
+    "build:win": "vite build && electron-builder --win",
+    "build:mac": "vite build && electron-builder --mac --arm64 --publish never"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -56,6 +57,23 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        { "target": "dmg", "arch": ["arm64"] },
+        { "target": "zip", "arch": ["arm64"] }
+      ],
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "darkModeSupport": true,
+      "minimumSystemVersion": "12.0",
+      "artifactName": "DepuraPDF-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "DepuraPDF ${version}"
     }
   }
 }

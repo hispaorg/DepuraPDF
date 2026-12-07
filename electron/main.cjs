@@ -1,6 +1,8 @@
-const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+
+const isMac = process.platform === 'darwin';
 
 // Colores de la interfaz (mismos que src/index.css) según el tema del sistema.
 function themeColors() {
@@ -9,9 +11,20 @@ function themeColors() {
     : { page: '#ffffff', bar: '#f6f8fa', symbols: '#1f2328' };
 }
 
-// La barra de título de Windows se funde con la cabecera de la app: los botones de minimizar,
-// maximizar y cerrar los dibuja el sistema encima (32 px; el último píxel es el borde de la cabecera).
+// La barra de título del sistema se funde con la cabecera de la app (32 px; el último píxel es el
+// borde de la cabecera). En Windows los botones de minimizar/maximizar/cerrar se dibujan a la derecha;
+// en macOS los tres «semáforos» van a la izquierda, centrados en la cabecera.
 const TITLE_BAR_HEIGHT = 31;
+
+function titleBarOptions(colors) {
+  if (isMac) {
+    return { titleBarStyle: 'hidden', trafficLightPosition: { x: 12, y: 10 } };
+  }
+  return {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: colors.bar, symbolColor: colors.symbols, height: TITLE_BAR_HEIGHT },
+  };
+}
 
 function createMainWindow() {
   const colors = themeColors();
@@ -22,8 +35,7 @@ function createMainWindow() {
     minHeight: 400,
     // Mismo fondo que la interfaz para evitar destellos al abrir.
     backgroundColor: colors.page,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: colors.bar, symbolColor: colors.symbols, height: TITLE_BAR_HEIGHT },
+    ...titleBarOptions(colors),
     autoHideMenuBar: true,
     title: 'DepuraPDF',
     webPreferences: {
@@ -41,13 +53,16 @@ function createMainWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  // Si el usuario cambia entre tema claro y oscuro, los botones de la ventana lo siguen.
-  const onThemeUpdated = () => {
-    const c = themeColors();
-    win.setTitleBarOverlay({ color: c.bar, symbolColor: c.symbols, height: TITLE_BAR_HEIGHT });
-  };
-  nativeTheme.on('updated', onThemeUpdated);
-  win.on('closed', () => nativeTheme.off('updated', onThemeUpdated));
+  // Si el usuario cambia entre tema claro y oscuro, los botones de la ventana lo siguen
+  // (en macOS los semáforos ya siguen el tema por sí solos).
+  if (!isMac) {
+    const onThemeUpdated = () => {
+      const c = themeColors();
+      win.setTitleBarOverlay({ color: c.bar, symbolColor: c.symbols, height: TITLE_BAR_HEIGHT });
+    };
+    nativeTheme.on('updated', onThemeUpdated);
+    win.on('closed', () => nativeTheme.off('updated', onThemeUpdated));
+  }
 
   if (process.env.VITE_DEV_SERVER_URL) {
     win.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -82,6 +97,14 @@ ipcMain.handle('depura:save-files', async (_event, payload) => {
 });
 
 app.whenReady().then(() => {
+  // macOS siempre muestra una barra de menús: se deja solo lo esencial (DepuraPDF, Edición, Ventana),
+  // sin «Recargar» ni herramientas de desarrollo.
+  if (isMac) {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]),
+    );
+  }
+
   createMainWindow();
 
   app.on('activate', () => {

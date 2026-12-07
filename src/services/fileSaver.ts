@@ -13,6 +13,7 @@ export interface DepuraDesktopSaveResult {
 }
 
 export interface DepuraDesktopBridge {
+  platform?: string;
   saveFiles(payload: DepuraDesktopSavePayload): Promise<DepuraDesktopSaveResult>;
 }
 
