@@ -1,20 +1,40 @@
-# DepuraPDF
+# DepuraPDF para macOS
 
-Aplicación de escritorio que limpia PDFs en tu propio equipo: elimina las bandas translúcidas y los
-textos diagonales de marca de agua editando la estructura interna del PDF. Los archivos nunca salen
-del ordenador. Si un PDF no tiene marca de agua, se devuelve sin tocar.
+Aplicación de escritorio que limpia PDFs en tu propio equipo: elimina las marcas de agua diagonales
+y la banda inferior que las acompaña editando la estructura interna del PDF. Los archivos nunca
+salen del ordenador.
 
-Funciona en **Windows** (x64) y en **macOS con chip Apple** (M1 o posterior, macOS 12 o superior).
+Esta rama (`mac-arm64`) es la versión para **macOS con chip Apple** (M1 o posterior, macOS 12 o
+superior). La versión para Windows está en la rama `main`.
 
-## Compilar e instalar
+## Cómo funciona
+
+1. **Abre la app y suelta tus PDF** en el recuadro central, o haz clic en él para elegirlos. Puedes
+   añadir varios a la vez. Solo se aceptan en ese recuadro: soltarlos en otra parte de la ventana no
+   hace nada.
+2. **DepuraPDF analiza cada documento.** Busca texto girado en la esquina inferior derecha de las
+   páginas, que es la señal de que hay una marca de agua.
+   - **Si la encuentra**, borra ese texto diagonal y la banda inferior de la página (los últimos
+     30 puntos, incluido el número de página si lo hay). El resto del contenido no se toca.
+   - **Si no la encuentra**, el PDF se devuelve exactamente igual, byte a byte.
+3. **Revisa el resultado.** Cada archivo indica cuántas páginas se han modificado o si no ha habido
+   cambios. Si un PDF está protegido con contraseña o dañado, se avisa de ese archivo y los demás se
+   procesan igualmente. Un lote largo se puede cancelar.
+4. **Guarda.** «Descargar PDF» guarda un archivo y «Guardar todos» guarda la lista entera. Se guardan
+   con su nombre original en **Descargas → Depura DD-MM-AAAA** (la fecha del día).
+
+Todo el proceso es local: no se sube nada a internet y no se descarga ninguna fuente ni recurso
+externo. La interfaz sigue el modo claro u oscuro del sistema.
+
+## Compilar e instalar en el Mac
 
 Necesitas [Node.js](https://nodejs.org) 22.12 o posterior (recomendado 24) y conexión a internet la
-primera vez (se descargan las dependencias y Electron).
+primera vez. No hace falta Xcode: macOS ya trae las herramientas para firmar la app y crear el `.dmg`.
 
-### macOS (Apple Silicon)
-
-1. Descarga el código: botón **Code → Download ZIP** en GitHub y descomprímelo, o clónalo con
-   `git clone` (macOS te ofrecerá instalar las herramientas de línea de comandos la primera vez).
+1. Descarga el código de esta rama: en GitHub, elige la rama **mac-arm64** y pulsa
+   **Code → Download ZIP**. También puedes clonarla con
+   `git clone -b mac-arm64 https://github.com/hispaorg/DepuraPDF`
+   (la primera vez, macOS te ofrecerá instalar las herramientas de línea de comandos).
 2. Abre **Terminal** en la carpeta del proyecto y ejecuta:
 
    ```sh
@@ -22,30 +42,23 @@ primera vez (se descargan las dependencias y Electron).
    npm run build:mac
    ```
 
-3. Al terminar tendrás en `release/`:
+3. Al terminar, en la carpeta `release/` tendrás:
    - `DepuraPDF-<versión>-mac-arm64.dmg`: ábrelo y arrastra DepuraPDF a **Aplicaciones**.
    - `mac-arm64/DepuraPDF.app`: la app ya lista, por si prefieres copiarla directamente.
+   - `DepuraPDF-<versión>-mac-arm64.zip`: la misma app comprimida, para pasarla a otro Mac.
 
-Como la compilas en tu propio Mac, se abre sin avisos. Si en cambio la descargas ya compilada
-(desde GitHub), macOS avisará de que es de un desarrollador no identificado, porque no está
-notarizada por Apple: haz clic derecho sobre la app → **Abrir** → **Abrir**. Si dice que está
-«dañada», ejecuta en Terminal:
+Como la compilas en tu propio Mac, se abre sin avisos.
+
+### Si la pasas a otro Mac
+
+La app lleva una firma básica (ad-hoc), pero no está notarizada por Apple. Si la copias a otro Mac
+descargándola de internet o por AirDrop, la primera vez macOS avisará de que es de un desarrollador
+no identificado: haz clic derecho sobre la app → **Abrir** → **Abrir**. Si dice que está «dañada»,
+ejecuta en Terminal:
 
 ```sh
 xattr -cr /Applications/DepuraPDF.app
 ```
-
-### Windows
-
-En PowerShell, dentro de la carpeta del proyecto:
-
-```powershell
-npm.cmd ci
-npm.cmd run build:win
-```
-
-En `release\` aparecen el instalador (`DepuraPDF Setup <versión>.exe`) y una versión portable.
-Se usa `npm.cmd` porque PowerShell bloquea por defecto los scripts `.ps1` como `npm.ps1`.
 
 ## Desarrollo
 
@@ -56,6 +69,3 @@ npm run lint           # comprobación de tipos (TypeScript estricto)
 npm run build          # compila la interfaz en dist/
 npm run clean          # borra dist/ y release/
 ```
-
-Las compilaciones para Mac también se generan en GitHub Actions (workflow **Compilar para macOS**):
-el `.dmg` y el `.zip` quedan como artefactos de cada ejecución.
