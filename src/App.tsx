@@ -18,7 +18,7 @@ import { getDailyFolderName, saveCleanedFiles, SaveResult } from './services/fil
 import { cleanPdfAutomatically, formatFileSize } from './services/pdfEngine';
 import { CleanedPdfFile, ProcessingProgress } from './types/pdf';
 
-/** Traduce el error de pdf.js / pdf-lib a un motivo legible para el usuario. */
+/** Traduce el error de pdf-lib a un motivo legible para el usuario. */
 function describeProcessingError(err: unknown): string {
   const name = err instanceof Error ? err.name : '';
   const message = err instanceof Error ? err.message : '';
@@ -98,11 +98,7 @@ export default function App() {
           const cleaned = await cleanPdfAutomatically(f.name, bytes, (info) => {
             const overallFraction = (i + info.fraction) / totalFiles;
             const phaseLabel =
-              info.phase === 'inspect'
-                ? 'Analizando estructura del PDF...'
-                : info.phase === 'clean'
-                  ? 'Eliminando elementos de las páginas...'
-                  : 'Generando PDF limpio...';
+              info.phase === 'clean' ? 'Eliminando elementos de las páginas...' : 'Generando PDF limpio...';
 
             setProgress({
               currentFileIndex: i + 1,
@@ -420,13 +416,13 @@ export default function App() {
                         {item.fileName}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted font-mono tabular-nums">
-                        {item.watermarkDetected ? (
+                        {item.modifiedPages > 0 ? (
                           <span className="inline-flex items-center h-5 px-2 rounded-full border border-success/40 text-success font-sans font-medium">
                             {item.modifiedPages} {item.modifiedPages === 1 ? 'página modificada' : 'páginas modificadas'}
                           </span>
                         ) : (
                           <span className="inline-flex items-center h-5 px-2 rounded-full border border-line font-sans font-medium">
-                            Sin marca de agua: sin cambios
+                            Nada fuera del XForm: sin cambios
                           </span>
                         )}
                         <span>{item.pageCount} pág.</span>
