@@ -1370,6 +1370,96 @@ function filterContentStreamBytes(
   return { bytes: outBytes, modified: true };
 }
 
+/** Operadores que pintan algo en la página (todo lo demás es estado gráfico o recorte). */
+const PAINTING_OPERATORS = new Set([
+  'Tj', 'TJ', "'", '"', 'S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'BI_IMAGE', 'Do', 'd0', 'd1',
+]);
+
+function formatPdfNumber(n: number): string {
+  if (Number.isInteger(n)) return String(n);
+  return Number(n.toFixed(6)).toString();
+}
+
+/**
+ * Si el contenido de la página dibuja un Form XObject (XForm) que cubre la página entera,
+ * devuelve un contenido nuevo que solo dibuja ese XForm, sin nada de lo que se pinta fuera
+ * de él (textos, trazados, imágenes u otros XObjects). Devuelve null si la página no tiene
+ * XForm de página completa o si fuera de él no se pinta nada (la página queda intacta).
+ */
+function isolateFullPageForms(
+  streamBytes: Uint8Array,
+  resources: PDFDict | undefined,
+  context: PDFContext,
+  viewportTransform: Matrix6,
+  pageSize: { width: number; height: number },
+): Uint8Array | null {
+  if (streamBytes.length === 0 || !resources) return null;
+  const xObjectDict = context.lookupMaybe(resources.get(PDFName.of('XObject')), PDFDict);
+  if (!xObjectDict) return null;
+
+  const ops = groupTokensIntoOps(tokenizeContentStream(streamBytes));
+  const ctmStack: Matrix6[] = [];
+  let ctm: Matrix6 = [...IDENTITY_MATRIX];
+  const kept: { name: string; ctm: Matrix6 }[] = [];
+  let paintsOutside = false;
+
+  for (const op of ops) {
+    const name = op.operator;
+    if (name === 'q') {
+      ctmStack.push([...ctm]);
+      continue;
+    }
+    if (name === 'Q') {
+      ctm = ctmStack.pop() ?? [...IDENTITY_MATRIX];
+      continue;
+    }
+    if (name === 'cm') {
+      const n = getNumOperands(op);
+      if (n.length === 6) ctm = multiplyMatrix(ctm, n as Matrix6);
+      continue;
+    }
+    if (name === 'Do') {
+      const nameTok = op.operands[op.operands.length - 1];
+      const xObj =
+        nameTok?.type === 'name'
+          ? context.lookup(xObjectDict.get(PDFName.of(nameTok.text.slice(1))))
+          : undefined;
+      if (xObj instanceof PDFStream && xObj.dict.get(PDFName.of('Subtype')) === PDFName.of('Form')) {
+        const bbox = parsePdfNumberArray(context.lookupMaybe(xObj.dict.get(PDFName.of('BBox')), PDFArray));
+        const fm = parsePdfNumberArray(context.lookupMaybe(xObj.dict.get(PDFName.of('Matrix')), PDFArray));
+        if (bbox.length === 4) {
+          const effective = multiplyMatrix(ctm, fm.length === 6 ? (fm as Matrix6) : [...IDENTITY_MATRIX]);
+          const corners = [
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[1]],
+            [bbox[0], bbox[3]],
+            [bbox[2], bbox[3]],
+          ].map(([fx, fy]) => applyMatrix(viewportTransform, ...applyMatrix(effective, fx, fy)));
+          // Área visible del XForm dentro de la página.
+          const xs = corners.map((c) => Math.min(pageSize.width, Math.max(0, c[0])));
+          const ys = corners.map((c) => Math.min(pageSize.height, Math.max(0, c[1])));
+          const area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+          if (area >= pageSize.width * pageSize.height * 0.85) {
+            kept.push({ name: nameTok.text, ctm: [...ctm] });
+            continue;
+          }
+        }
+      }
+    }
+    if (PAINTING_OPERATORS.has(name)) paintsOutside = true;
+  }
+
+  if (kept.length === 0 || !paintsOutside) return null;
+
+  const out = kept
+    .map((k) => `q ${k.ctm.map(formatPdfNumber).join(' ')} cm ${k.name} Do Q`)
+    .join('\n');
+  return latin1ToBytes(out + '\n');
+}
+
+/** Anotaciones que se conservan al aislar el XForm: enlaces y campos de formulario. */
+const KEPT_ANNOTATION_SUBTYPES = new Set(['/Link', '/Widget']);
+
 export async function removeContentStructurallyFromPdf(
   bytes: Uint8Array,
   pagesInfo: PageInspectionData[],
@@ -1384,18 +1474,52 @@ export async function removeContentStructurallyFromPdf(
 
   for (let i = 0; i < pages.length; i++) {
     const pageNumber = i + 1;
+    const page = pages[i];
+    const pageInfo = pagesInfo[i];
+    const { width, height } = page.getSize();
+    const viewportTransform: Matrix6 =
+      pageInfo?.viewportTransform ?? [1, 0, 0, -1, 0, height];
+    const pageSize = { width: pageInfo?.widthPt ?? width, height: pageInfo?.heightPt ?? height };
+
+    // 0. Página con XForm de página completa: se conserva solo el XForm y se borra todo lo demás.
+    const pageContents = page.node.Contents();
+    const isolated = pageContents
+      ? isolateFullPageForms(
+          concatStreamsBytes(pageContents, context),
+          page.node.Resources(),
+          context,
+          viewportTransform,
+          pageSize,
+        )
+      : null;
+    if (isolated) {
+      page.node.set(PDFName.of('Contents'), context.register(context.flateStream(isolated)));
+      const annots = page.node.Annots();
+      if (annots) {
+        const toRemove: PDFRef[] = [];
+        for (let a = 0; a < annots.size(); a++) {
+          const refOrDict = annots.get(a);
+          const annotDict = context.lookupMaybe(refOrDict, PDFDict);
+          const subtype = annotDict?.get(PDFName.of('Subtype'))?.toString() ?? '';
+          if (refOrDict instanceof PDFRef && !KEPT_ANNOTATION_SUBTYPES.has(subtype)) {
+            toRemove.push(refOrDict);
+          }
+        }
+        for (const ref of toRemove) page.node.removeAnnot(ref);
+      }
+      modifiedPages++;
+      onProgress?.(pageNumber, pages.length);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      continue;
+    }
+
     const pageRemovals = removals.filter((r) => r.pageNumber === pageNumber);
     if (pageRemovals.length === 0) {
       onProgress?.(pageNumber, pages.length);
       continue;
     }
 
-    const page = pages[i];
-    const pageInfo = pagesInfo[i];
     let pageModified = false;
-    const { width, height } = page.getSize();
-    const viewportTransform: Matrix6 =
-      pageInfo?.viewportTransform ?? [1, 0, 0, -1, 0, height];
 
     // 1. Filter page content streams
     const contents = page.node.Contents();
@@ -1407,7 +1531,7 @@ export async function removeContentStructurallyFromPdf(
         rawBytes,
         [...IDENTITY_MATRIX],
         viewportTransform,
-        { width: pageInfo?.widthPt ?? width, height: pageInfo?.heightPt ?? height },
+        pageSize,
         pageRemovals,
         resources,
         context,
